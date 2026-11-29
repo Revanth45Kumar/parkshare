@@ -319,24 +319,6 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
             return self.handle_get_state()
         if parsed.path == "/api/health":
             return self._send_json(HTTPStatus.OK, {"ok": True, "database": str(DB_PATH.name)})
-        if parsed.path in ("/download-ppt", "/ParkShare_Review1_Presentation.pptx"):
-            ppt_path = BASE_DIR / "ParkShare_Review1_Presentation.pptx"
-            if not ppt_path.exists():
-                return self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Presentation file not found."})
-            data = ppt_path.read_bytes()
-            self.send_response(HTTPStatus.OK)
-            self.send_header(
-                "Content-Type",
-                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            )
-            self.send_header(
-                "Content-Disposition",
-                'attachment; filename="ParkShare_Review1_Presentation.pptx"',
-            )
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-            return
         return super().do_GET()
 
     def do_POST(self):
