@@ -265,9 +265,9 @@
               <label class="field-label" for="filter-price">Max Price / hr</label>
               <select class="select" id="filter-price">
                 <option value="" ${f.maxPrice === "" ? "selected" : ""}>Any price</option>
-                <option value="6" ${f.maxPrice === "6" ? "selected" : ""}>Up to $6/hr</option>
-                <option value="9" ${f.maxPrice === "9" ? "selected" : ""}>Up to $9/hr</option>
-                <option value="12" ${f.maxPrice === "12" ? "selected" : ""}>Up to $12/hr</option>
+                <option value="60" ${f.maxPrice === "60" ? "selected" : ""}>Up to ₹60/hr</option>
+                <option value="90" ${f.maxPrice === "90" ? "selected" : ""}>Up to ₹90/hr</option>
+                <option value="120" ${f.maxPrice === "120" ? "selected" : ""}>Up to ₹120/hr</option>
               </select>
             </div>
           </div>
@@ -741,7 +741,7 @@
     }
 
     const photos = uiState.listFormDraft.photos || [];
-    const defaultPrice = 8;
+    const defaultPrice = 80;
     const samplePricing = calculateBookingPricing(defaultPrice, "09:00", "13:00");
 
     return `
@@ -775,8 +775,8 @@
 
               <div class="form-grid-2">
                 <div class="field-group">
-                  <label class="field-label" for="space-price">Hourly Price ($ USD) *</label>
-                  <input class="input" id="space-price" name="hourlyPrice" type="number" min="1" max="200" step="0.5" value="8" required />
+                  <label class="field-label" for="space-price">Hourly Price (₹ INR) *</label>
+                  <input class="input" id="space-price" name="hourlyPrice" type="number" min="1" max="5000" step="5" value="80" required />
                   <span class="field-hint">You keep 90% after ParkShare's 10% platform fee.</span>
                 </div>
                 <div class="field-group">
@@ -1044,7 +1044,7 @@
               <div class="field-group">
                 <label class="field-label" for="book-pay-method">Simulated Payment Method</label>
                 <select class="select" id="book-pay-method">
-                  <option value="Demo Wallet (Simulated)" ${modalState.paymentMethod === "Demo Wallet (Simulated)" ? "selected" : ""}>Demo Wallet ($250.00 Simulated)</option>
+                  <option value="Demo Wallet (Simulated)" ${modalState.paymentMethod === "Demo Wallet (Simulated)" ? "selected" : ""}>Demo Wallet (₹2,500.00 Simulated)</option>
                   <option value="Pay at Gate (Simulated)" ${modalState.paymentMethod === "Pay at Gate (Simulated)" ? "selected" : ""}>Pay at Gate (Simulated)</option>
                 </select>
               </div>
@@ -1174,8 +1174,8 @@
           </div>
           <div class="form-grid-2">
             <div class="field-group">
-              <label class="field-label" for="edit-price">Hourly Price ($)</label>
-              <input class="input" id="edit-price" name="hourlyPrice" type="number" min="1" step="0.5" value="${escapeHtml(space.hourlyPrice)}" required />
+              <label class="field-label" for="edit-price">Hourly Price (₹)</label>
+              <input class="input" id="edit-price" name="hourlyPrice" type="number" min="1" step="5" value="${escapeHtml(space.hourlyPrice)}" required />
             </div>
             <div class="field-group">
               <label class="field-label" for="edit-capacity">Capacity (Spots)</label>

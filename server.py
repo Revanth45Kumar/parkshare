@@ -454,7 +454,7 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
                     return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Valid hourly price and capacity are required."})
 
                 if hourly_price <= 0 or capacity < 1:
-                    return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Price must be > $0 and capacity >= 1."})
+                    return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Price must be > ₹0 and capacity >= 1."})
 
                 is_24h = bool(body.get("is24Hours"))
                 avail_from = "00:00" if is_24h else str(body.get("availableFrom") or "07:00")

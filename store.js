@@ -29,7 +29,7 @@
   }
 
   function formatMoney(amount) {
-    return "$" + roundCurrency(amount).toFixed(2);
+    return "₹" + roundCurrency(amount).toFixed(2);
   }
 
   function isLotApproved(listing) {
@@ -401,7 +401,7 @@
         return { ok: false, error: "Title and street address are required." };
       }
       if (Number.isNaN(hourlyPrice) || hourlyPrice <= 0) {
-        return { ok: false, error: "Hourly price must be greater than $0." };
+        return { ok: false, error: "Hourly price must be greater than ₹0." };
       }
       if (Number.isNaN(capacity) || capacity < 1) {
         return { ok: false, error: "Capacity must be at least 1 spot." };
