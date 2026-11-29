@@ -1,0 +1,2 @@
+# ParkShare uses Python 3 built-in libraries only (http.server + sqlite3).
+# This file allows Render to auto-detect the Python runtime cleanly.

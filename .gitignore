@@ -1,0 +1,9 @@
+# Local SQLite database runtime files (created automatically by server.py)
+parkshare.db
+parkshare.db-shm
+parkshare.db-wal
+
+# Python & OS files
+__pycache__/
+*.pyc
+.DS_Store
