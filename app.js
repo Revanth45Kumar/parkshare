@@ -51,6 +51,22 @@
       .replace(/'/g, "&#39;");
   }
 
+  function safePhotoUrl(url) {
+    const fallback = PRESET_PHOTO_OPTIONS[0].url;
+    if (typeof url !== "string") return fallback;
+    const trimmed = url.trim();
+    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
+      return trimmed;
+    }
+    if (/^data:image\/svg\+xml;charset=utf-8,/i.test(trimmed)) {
+      const lower = decodeURIComponent(trimmed.split(",")[1] || "").toLowerCase();
+      if (lower.includes("<svg") && !/(<script|javascript:|<foreignobject|<iframe|<object|<embed|onload=|onerror=|onclick=)/i.test(lower)) {
+        return trimmed;
+      }
+    }
+    return fallback;
+  }
+
   function showToast(message, type) {
     const container = document.getElementById("toast-container");
     if (!container) return;
@@ -102,6 +118,11 @@
     uiState.view = viewName;
     renderAll();
     window.scrollTo({ top: 0, behavior: "smooth" });
+    if (store.isSqliteMode()) {
+      store.syncFromSqlite().then(() => {
+        if (uiState.view === viewName) renderAll();
+      });
+    }
   }
 
   function updateModeBanner() {
@@ -223,7 +244,7 @@
               <div class="hero-actions">
                 <button type="button" class="btn btn-soft" id="hero-scroll-search">Browse Approved Spaces</button>
                 <button type="button" class="btn btn-secondary" data-view="list-space">List Your Space (90% Payout)</button>
-                <button type="button" class="btn btn-secondary" id="hero-signup-btn">Sign Up / Switch Role</button>
+                <button type="button" class="btn btn-secondary" id="hero-signup-btn">Log In / Register</button>
               </div>
             </div>
             <div class="hero-steps">
@@ -324,7 +345,7 @@
   function renderListingCard(space) {
     const owner = store.getUserById(space.ownerId);
     const ownerLabel = space.ownerName || (owner && owner.name) || "Local Host";
-    const thumb = (space.photos && space.photos[0]) || PRESET_PHOTO_OPTIONS[0].url;
+    const thumb = safePhotoUrl((space.photos && space.photos[0]) || PRESET_PHOTO_OPTIONS[0].url);
     const photoCount = space.photos ? space.photos.length : 1;
 
     return `
@@ -359,7 +380,24 @@
 
   function renderDriverDashboard() {
     const user = store.getCurrentUser();
-    const allBookings = user ? store.getBookingsForDriver(user.id) : [];
+    if (!user) {
+      return `
+        <div class="container">
+          <div class="section-card">
+            <h1 class="page-title">Driver Dashboard</h1>
+            <p class="page-subtitle" style="margin-bottom:16px;">
+              Please log in or create an account to view your private bookings and simulated receipts.
+            </p>
+            <div style="display:flex; flex-wrap:wrap; gap:10px;">
+              <button type="button" class="btn btn-primary" id="open-driver-login-btn">Log In</button>
+              <button type="button" class="btn btn-secondary" id="open-driver-signup-btn">Register as Driver</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    const allBookings = store.getBookingsForDriver(user.id);
     const tab = uiState.driverTab;
 
     const filtered = allBookings.filter((b) => {
@@ -383,7 +421,7 @@
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button type="button" class="btn btn-primary" data-view="browse">Find a Parking Space</button>
-            ${user && user.role === "owner" ? `<button type="button" class="btn btn-secondary" id="switch-sample-driver-btn">Switch to Sample Driver</button>` : ""}
+            ${!store.isSqliteMode() && user && user.role === "owner" ? `<button type="button" class="btn btn-secondary" id="switch-sample-driver-btn">Switch to Sample Driver</button>` : ""}
           </div>
         </div>
 
@@ -451,7 +489,7 @@
     const space = store.getListingById(booking.spaceId);
     const owner = store.getUserById(booking.ownerId);
     const hostName = (space && space.ownerName) || (owner && owner.name) || "Owner";
-    const thumb = (space && space.photos && space.photos[0]) || PRESET_PHOTO_OPTIONS[0].url;
+    const thumb = safePhotoUrl((space && space.photos && space.photos[0]) || PRESET_PHOTO_OPTIONS[0].url);
     const canCancel = booking.status === "pending" || booking.status === "approved";
     const displayCode = booking.bookingCode || booking.id;
 
@@ -465,7 +503,7 @@
     } else if (booking.status === "declined") {
       statusNote = "Owner declined this time slot. No simulated funds were deducted.";
     } else if (booking.status === "cancelled") {
-      statusNote = "Cancelled by driver.";
+      statusNote = "Booking cancelled — slot released and no simulated funds were deducted.";
     }
 
     return `
@@ -506,11 +544,16 @@
           <div class="section-card">
             <h1 class="page-title">Owner Dashboard</h1>
             <p class="page-subtitle" style="margin-bottom:16px;">
-              You are currently signed in as <strong>${escapeHtml(user ? user.name : "Guest")} (Driver)</strong>. Switch to a sample Owner account or sign up as an Owner to manage listings, approve bookings, and view estimated earnings after the 10% platform fee.
+              ${
+                user
+                  ? `You are currently logged in as <strong>${escapeHtml(user.name)} (${escapeHtml(user.role)})</strong>. Log in with or register a Parking-Space Owner account to manage your own listings, bookings, and estimated earnings.`
+                  : `Please log in or register as a Parking-Space Owner to manage your private listings, upcoming bookings, and estimated earnings.`
+              }
             </p>
             <div style="display:flex; flex-wrap:wrap; gap:10px;">
-              <button type="button" class="btn btn-primary" id="switch-sample-owner-btn">Explore as Maya Lin (Sample Owner)</button>
-              <button type="button" class="btn btn-secondary" id="open-owner-signup-btn">Sign Up as New Owner</button>
+              ${!store.isSqliteMode() ? `<button type="button" class="btn btn-primary" id="switch-sample-owner-btn">Explore as Maya Lin (Sample Owner)</button>` : ""}
+              <button type="button" class="btn btn-primary" id="open-owner-login-btn">Log In as Owner</button>
+              <button type="button" class="btn btn-secondary" id="open-owner-signup-btn">Register as Owner</button>
             </div>
           </div>
         </div>
@@ -520,10 +563,15 @@
     const mySpaces = store.getListings().filter((s) => s.ownerId === user.id);
     const allBookings = store.getBookingsForOwner(user.id);
     const earnings = store.getOwnerEarningsSummary(user.id);
+    const todayStr = offsetDate(0);
+    const upcomingCount = allBookings.filter(
+      (b) => (b.status === "pending" || b.status === "approved") && b.date >= todayStr
+    ).length;
     const tab = uiState.ownerTab;
 
     const filteredBookings = allBookings.filter((b) => {
       if (tab === "all") return true;
+      if (tab === "upcoming") return (b.status === "pending" || b.status === "approved") && b.date >= todayStr;
       if (tab === "closed") return b.status === "declined" || b.status === "cancelled";
       return b.status === tab;
     });
@@ -558,9 +606,9 @@
             <div class="kpi-sub">Visible to drivers</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-label">Total Bookings</div>
-            <div class="kpi-value">${allBookings.length}</div>
-            <div class="kpi-sub">Across your spaces</div>
+            <div class="kpi-label">Upcoming Bookings</div>
+            <div class="kpi-value">${upcomingCount}</div>
+            <div class="kpi-sub">${allBookings.length} total across your spaces</div>
           </div>
         </div>
 
@@ -592,6 +640,7 @@
           <div class="tabs-row" role="tablist">
             ${[
               ["all", "All"],
+              ["upcoming", `Upcoming (${upcomingCount})`],
               ["pending", `Pending (${pendingCount})`],
               ["approved", "Approved"],
               ["completed", "Completed"],
@@ -636,6 +685,19 @@
     const driverLabel = booking.driverName || (driver && driver.name) || "Driver";
     const displayCode = booking.bookingCode || booking.id;
 
+    let statusNote = "";
+    if (booking.status === "pending") {
+      statusNote = "Status: Pending — awaiting your approval or cancellation.";
+    } else if (booking.status === "approved") {
+      statusNote = "Status: Approved — spot reserved for driver arrival.";
+    } else if (booking.status === "completed") {
+      statusNote = "Status: Completed — simulated earnings counted.";
+    } else if (booking.status === "declined") {
+      statusNote = "Status: Declined — time slot released.";
+    } else if (booking.status === "cancelled") {
+      statusNote = "Status: Cancelled — slot released back to driver availability.";
+    }
+
     return `
       <div class="record-card booking-row">
         <div>
@@ -651,6 +713,7 @@
             <span><strong>Date:</strong> ${escapeHtml(booking.date)}</span>
             <span><strong>Time:</strong> ${escapeHtml(formatTime12h(booking.startTime))} – ${escapeHtml(formatTime12h(booking.endTime))} (${booking.hours} hrs)</span>
           </div>
+          <div style="margin-bottom:8px; font-size:0.84rem; color:var(--text-secondary);">${escapeHtml(statusNote)}</div>
           <div class="earnings-box" style="padding:10px 12px;">
             <div class="earnings-line">
               <span>Gross (${escapeHtml(formatMoney(booking.hourlyPrice))}/hr × ${booking.hours} hrs)</span>
@@ -671,7 +734,8 @@
             booking.status === "pending"
               ? `
                 <button type="button" class="btn btn-success btn-sm" data-booking-action="approved" data-booking-id="${escapeHtml(booking.id)}">Approve</button>
-                <button type="button" class="btn btn-danger-soft btn-sm" data-booking-action="declined" data-booking-id="${escapeHtml(booking.id)}">Decline</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-booking-action="declined" data-booking-id="${escapeHtml(booking.id)}">Decline</button>
+                <button type="button" class="btn btn-danger-soft btn-sm" data-booking-action="cancelled" data-booking-id="${escapeHtml(booking.id)}">Cancel</button>
               `
               : ""
           }
@@ -679,7 +743,7 @@
             booking.status === "approved"
               ? `
                 <button type="button" class="btn btn-primary btn-sm" data-booking-action="completed" data-booking-id="${escapeHtml(booking.id)}">Mark Completed</button>
-                <button type="button" class="btn btn-danger-soft btn-sm" data-booking-action="cancelled" data-booking-id="${escapeHtml(booking.id)}">Cancel</button>
+                <button type="button" class="btn btn-danger-soft btn-sm" data-booking-action="cancelled" data-booking-id="${escapeHtml(booking.id)}">Cancel Booking</button>
               `
               : ""
           }
@@ -689,7 +753,7 @@
   }
 
   function renderOwnerSpaceRow(space) {
-    const thumb = (space.photos && space.photos[0]) || PRESET_PHOTO_OPTIONS[0].url;
+    const thumb = safePhotoUrl((space.photos && space.photos[0]) || PRESET_PHOTO_OPTIONS[0].url);
     const netPerHour = Number(space.hourlyPrice) * 0.9;
     const approved = isLotApproved(space);
 
@@ -709,9 +773,9 @@
           </div>
         </div>
         <div class="record-actions">
-          <button type="button" class="btn btn-secondary btn-sm" data-edit-space="${escapeHtml(space.id)}">Edit</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-edit-space="${escapeHtml(space.id)}">Update Availability</button>
           <button type="button" class="btn btn-soft btn-sm" data-toggle-space="${escapeHtml(space.id)}">
-            ${approved ? "Pause" : "Activate"}
+            ${approved ? "Pause Listing" : "Resume Listing"}
           </button>
           <button type="button" class="btn btn-danger-soft btn-sm" data-delete-space="${escapeHtml(space.id)}">Delete</button>
         </div>
@@ -729,11 +793,16 @@
           <div class="section-card">
             <h1 class="page-title">List Your Parking Space</h1>
             <p class="page-subtitle" style="margin-bottom:16px;">
-              Sign up as a parking-space owner (or switch to a sample owner account) to publish your driveway, garage, or lot. No card or bank details required!
+              ${
+                user
+                  ? `You are logged in as a Driver (<strong>${escapeHtml(user.name)}</strong>). Log in with or register a Parking-Space Owner account to publish your driveway, garage, or lot.`
+                  : `Log in or register as a Parking-Space Owner to publish your driveway, garage, or lot. No card or bank details required!`
+              }
             </p>
             <div style="display:flex; flex-wrap:wrap; gap:10px; margin-bottom:20px;">
-              <button type="button" class="btn btn-primary" id="switch-sample-owner-btn">Switch to Maya Lin (Sample Owner)</button>
-              <button type="button" class="btn btn-secondary" id="open-owner-signup-btn">Sign Up as a New Owner</button>
+              ${!store.isSqliteMode() ? `<button type="button" class="btn btn-primary" id="switch-sample-owner-btn">Switch to Maya Lin (Sample Owner)</button>` : ""}
+              <button type="button" class="btn btn-primary" id="open-owner-login-btn">Log In as Owner</button>
+              <button type="button" class="btn btn-secondary" id="open-owner-signup-btn">Register as Owner</button>
             </div>
           </div>
         </div>
@@ -839,9 +908,9 @@
               </div>
 
               <div class="field-group">
-                <label class="field-label" for="space-photo-upload">Photos (Upload or Pick Samples)</label>
-                <input class="input" id="space-photo-upload" type="file" accept="image/*" multiple style="padding:8px;" />
-                <span class="field-hint">Upload photos from your device or tap a sample photo below to add instantly.</span>
+                <label class="field-label" for="space-photo-upload">Photos (Upload PNG/JPG/WebP/GIF or Pick Samples)</label>
+                <input class="input" id="space-photo-upload" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple style="padding:8px;" />
+                <span class="field-hint">Max 2 MB per photo (PNG, JPEG, WebP, or GIF; up to 6 photos) or tap a sample photo below.</span>
                 <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;">
                   ${PRESET_PHOTO_OPTIONS.map(
                     (p) => `<button type="button" class="btn btn-secondary btn-sm" data-add-preset-photo="${escapeHtml(p.id)}">+ ${escapeHtml(p.label)}</button>`
@@ -852,7 +921,7 @@
                     .map(
                       (url, idx) => `
                         <div class="photo-thumb-wrap">
-                          <img src="${escapeHtml(url)}" alt="Selected space photo ${idx + 1}" />
+                          <img src="${escapeHtml(safePhotoUrl(url))}" alt="Selected space photo ${idx + 1}" />
                           <button type="button" class="photo-remove-btn" data-remove-draft-photo="${idx}" title="Remove photo">×</button>
                         </div>
                       `
@@ -884,7 +953,10 @@
     `;
   }
 
-  function openSpaceModal(spaceId) {
+  async function openSpaceModal(spaceId) {
+    if (store.isSqliteMode()) {
+      await store.syncFromSqlite();
+    }
     const space = store.getListingById(spaceId);
     if (!space) return;
     uiState.modal = {
@@ -915,10 +987,11 @@
     return `${h}:${m}`;
   }
 
-  function openAuthModal(preferredRole) {
+  function openAuthModal(preferredRole, authTab) {
     uiState.modal = {
       type: "auth",
-      preferredRole: preferredRole || "owner"
+      preferredRole: preferredRole || "driver",
+      authTab: authTab || "login"
     };
     renderModal();
   }
@@ -955,7 +1028,7 @@
       dialog.innerHTML = buildSpaceDetailModalHtml(uiState.modal);
       attachSpaceDetailHandlers();
     } else if (uiState.modal.type === "auth") {
-      dialog.innerHTML = buildAuthModalHtml(uiState.modal.preferredRole);
+      dialog.innerHTML = buildAuthModalHtml(uiState.modal);
       attachAuthModalHandlers();
     } else if (uiState.modal.type === "edit-space") {
       dialog.innerHTML = buildEditSpaceModalHtml(uiState.modal.spaceId);
@@ -970,8 +1043,9 @@
     const hostName = space.ownerName || (owner && owner.name) || "Local Host";
     const user = store.getCurrentUser();
     const photos = space.photos && space.photos.length ? space.photos : [PRESET_PHOTO_OPTIONS[0].url];
-    const activePhoto = photos[modalState.photoIndex] || photos[0];
+    const activePhoto = safePhotoUrl(photos[modalState.photoIndex] || photos[0]);
     const availability = store.checkAvailability(space.id, modalState.date, modalState.startTime, modalState.endTime);
+    const sameDayReservations = store.getOccupiedWindowsForSpaceDate(space.id, modalState.date);
 
     return `
       <div class="modal-header">
@@ -990,7 +1064,7 @@
                   .map(
                     (url, i) => `
                       <button type="button" class="gallery-thumb-btn ${i === modalState.photoIndex ? "active" : ""}" data-gallery-idx="${i}">
-                        <img src="${escapeHtml(url)}" alt="Photo ${i + 1}" />
+                        <img src="${escapeHtml(safePhotoUrl(url))}" alt="Photo ${i + 1}" />
                       </button>
                     `
                   )
@@ -1014,7 +1088,7 @@
             </div>
             <div class="earnings-box">
               <strong>Hosted by ${escapeHtml(hostName)}</strong>
-              <span class="muted-text">Arrival instructions are shared immediately after your request is approved.</span>
+              <span class="muted-text">${space.addressExact === false ? "Exact street address &amp; arrival instructions are shared once your booking is approved." : "Arrival instructions are shared immediately after your request is approved."}</span>
             </div>
           </div>
 
@@ -1053,6 +1127,17 @@
                 <strong>Simulated Checkout:</strong> No real credit card, debit card, or bank details are collected or charged.
               </div>
 
+              ${
+                sameDayReservations.length > 0
+                  ? `<div class="muted-text" style="font-size:0.8rem;">
+                      <strong>Reserved on ${escapeHtml(modalState.date)}:</strong>
+                      ${sameDayReservations
+                        .map((b) => `${escapeHtml(formatTime12h(b.startTime))}–${escapeHtml(formatTime12h(b.endTime))} (${escapeHtml(b.status)})`)
+                        .join(", ")}
+                    </div>`
+                  : ""
+              }
+
               <div id="booking-pricing-summary">
                 ${
                   availability.available
@@ -1074,9 +1159,13 @@
                 }
               </div>
 
-              <button type="submit" class="btn btn-primary btn-block" id="submit-booking-btn" ${availability.available ? "" : "disabled"}>
-                Send Booking Request
-              </button>
+              ${
+                !user
+                  ? `<button type="button" class="btn btn-primary btn-block" id="booking-need-auth-btn">Log In or Register to Request Booking</button>`
+                  : `<button type="submit" class="btn btn-primary btn-block" id="submit-booking-btn" ${availability.available ? "" : "disabled"}>
+                      Send Booking Request
+                    </button>`
+              }
             </div>
           </form>
         </div>
@@ -1084,70 +1173,146 @@
     `;
   }
 
-  function buildAuthModalHtml(preferredRole) {
+  function buildAuthModalHtml(modalState) {
     const current = store.getCurrentUser();
-    const users = store.state.users;
+    const isSqlite = store.isSqliteMode();
+    const preferredRole = (modalState && modalState.preferredRole) || "driver";
+    const authTab = (modalState && modalState.authTab) || "login";
+
+    if (current) {
+      return `
+        <div class="modal-header">
+          <h2 class="modal-title" id="modal-title">My Account</h2>
+          <button type="button" class="modal-close" id="close-modal-btn" aria-label="Close modal">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="section-card" style="margin-bottom:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+              <div>
+                <div style="font-weight:700; font-size:1.05rem;">${escapeHtml(current.name)}</div>
+                <div class="muted-text">${escapeHtml(current.email)}</div>
+                <div style="margin-top:6px;">
+                  <span class="role-pill ${escapeHtml(current.role)}">${escapeHtml(current.role)}</span>
+                </div>
+              </div>
+              <button type="button" class="btn btn-danger-soft" id="logout-btn">Log Out</button>
+            </div>
+          </div>
+
+          ${
+            isSqlite
+              ? `<form id="change-password-form" class="section-card" style="margin:0;">
+                  <h3 style="margin:0 0 8px;">Update Password</h3>
+                  <p class="muted-text" style="margin-top:0;">Use at least 8 characters with uppercase, lowercase, number, and special character.</p>
+                  <div style="display:grid; gap:10px;">
+                    <div class="field-group">
+                      <label class="field-label" for="cp-current">Current Password *</label>
+                      <input class="input" id="cp-current" name="currentPassword" type="password" required autocomplete="current-password" />
+                    </div>
+                    <div class="field-group">
+                      <label class="field-label" for="cp-new">New Strong Password *</label>
+                      <input class="input" id="cp-new" name="newPassword" type="password" minlength="8" required autocomplete="new-password" />
+                    </div>
+                    <div id="cp-error" class="text-error hidden"></div>
+                    <button type="submit" class="btn btn-primary">Update Password</button>
+                  </div>
+                </form>`
+              : ""
+          }
+        </div>
+      `;
+    }
 
     return `
       <div class="modal-header">
-        <h2 class="modal-title" id="modal-title">Account &amp; Role Sign Up</h2>
+        <h2 class="modal-title" id="modal-title">Log In or Register</h2>
         <button type="button" class="modal-close" id="close-modal-btn" aria-label="Close modal">×</button>
       </div>
       <div class="modal-body">
-        <div class="auth-grid">
-          <form id="signup-form" class="section-card" style="margin:0;">
-            <h3 style="margin:0 0 8px;">Create an Owner or Driver Account</h3>
-            <p class="muted-text" style="margin-top:0;">Saved to your local database — no card or bank info needed.</p>
-            <div style="display:grid; gap:10px;">
-              <div class="field-group">
-                <label class="field-label" for="signup-role">I want to join as</label>
-                <select class="select" id="signup-role" name="role">
-                  <option value="owner" ${preferredRole === "owner" ? "selected" : ""}>Parking-Space Owner (List &amp; Earn)</option>
-                  <option value="driver" ${preferredRole === "driver" ? "selected" : ""}>Driver (Browse &amp; Book)</option>
-                </select>
-              </div>
-              <div class="field-group">
-                <label class="field-label" for="signup-name">Full Name *</label>
-                <input class="input" id="signup-name" name="name" type="text" required placeholder="e.g., Jordan Taylor" />
-              </div>
-              <div class="field-group">
-                <label class="field-label" for="signup-email">Email Address *</label>
-                <input class="input" id="signup-email" name="email" type="email" required placeholder="e.g., jordan@example.com" />
-              </div>
-              <div class="field-group">
-                <label class="field-label" for="signup-extra">Neighborhood or Vehicle (Optional)</label>
-                <input class="input" id="signup-extra" name="extra" type="text" placeholder="e.g., Midtown or Subaru Outback" />
-              </div>
-              <div id="signup-error" class="text-error hidden"></div>
-              <button type="submit" class="btn btn-primary btn-block">Sign Up &amp; Continue</button>
-            </div>
-          </form>
+        <div class="tabs-row" role="tablist">
+          <button type="button" class="tab-btn ${authTab === "login" ? "active" : ""}" data-auth-tab="login">Log In</button>
+          <button type="button" class="tab-btn ${authTab === "signup" ? "active" : ""}" data-auth-tab="signup">Create Account</button>
+        </div>
 
-          <div>
-            <h3 style="margin:0 0 8px;">Switch Account</h3>
-            <p class="muted-text" style="margin-top:0;">Switch between owners and drivers stored in your local database.</p>
-            <div style="display:grid; gap:8px;">
-              ${users
-                .map(
-                  (u) => `
+        ${
+          authTab === "login"
+            ? `<div class="auth-grid">
+                <form id="login-form" class="section-card" style="margin:0;">
+                  <h3 style="margin:0 0 8px;">Log In with Email &amp; Password</h3>
+                  <p class="muted-text" style="margin-top:0;">Access your private bookings, listings, and earnings.</p>
+                  <div style="display:grid; gap:10px;">
+                    <div class="field-group">
+                      <label class="field-label" for="login-email">Email Address *</label>
+                      <input class="input" id="login-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com" />
+                    </div>
+                    <div class="field-group">
+                      <label class="field-label" for="login-password">Password *</label>
+                      <input class="input" id="login-password" name="password" type="password" required autocomplete="current-password" placeholder="Enter your password" />
+                    </div>
+                    <div id="login-error" class="text-error hidden"></div>
+                    <button type="submit" class="btn btn-primary btn-block" id="login-submit-btn">Log In</button>
+                  </div>
+                </form>
+
+                <div class="section-card" style="margin:0;">
+                  <h3 style="margin:0 0 8px;">New or Returning User?</h3>
+                  <p class="muted-text" style="margin-top:0;">
+                    Use <strong>Create Account</strong> to register as a Driver or Parking-Space Owner with a strong password, or log in with an existing account.
+                  </p>
+                  <div style="display:grid; gap:8px; font-size:0.86rem;">
                     <div class="demo-user-card">
                       <div>
-                        <div style="font-weight:700; font-size:0.92rem;">${escapeHtml(u.name)}</div>
-                        <div class="muted-text" style="font-size:0.78rem;">${escapeHtml(u.email)}</div>
-                      </div>
-                      <div style="display:flex; align-items:center; gap:6px;">
-                        <span class="role-pill ${escapeHtml(u.role)}">${escapeHtml(u.role)}</span>
-                        <button type="button" class="btn ${current && current.id === u.id ? "btn-soft" : "btn-secondary"} btn-sm" data-switch-user="${escapeHtml(u.id)}">
-                          ${current && current.id === u.id ? "Active" : "Use"}
-                        </button>
+                        <strong>Sample Owner</strong> <span class="role-pill owner">owner</span>
+                        <div class="muted-text">maya.lin@parkshare.demo</div>
                       </div>
                     </div>
-                  `
-                )
-                .join("")}
-            </div>
-          </div>
-        </div>
+                    <div class="demo-user-card">
+                      <div>
+                        <strong>Sample Driver</strong> <span class="role-pill driver">driver</span>
+                        <div class="muted-text">alex.kim@parkshare.demo</div>
+                      </div>
+                    </div>
+                  </div>
+                  <p class="muted-text" style="margin-bottom:0; margin-top:10px; font-size:0.8rem;">
+                    Sample accounts use the password configured in <code>.env</code> (<code>PARKSHARE_DEMO_PASSWORD</code>). Once logged in, you can update your password inside My Account.
+                  </p>
+                </div>
+              </div>`
+            : `<form id="signup-form" class="section-card" style="margin:0;">
+                <h3 style="margin:0 0 8px;">Create a Driver or Owner Account</h3>
+                <p class="muted-text" style="margin-top:0;">Passwords are securely hashed — never stored in plain text.</p>
+                <div style="display:grid; gap:10px;">
+                  <div class="field-group">
+                    <label class="field-label" for="signup-role">Account Role *</label>
+                    <select class="select" id="signup-role" name="role" required>
+                      <option value="driver" ${preferredRole === "driver" ? "selected" : ""}>Driver (Browse &amp; Book Spaces)</option>
+                      <option value="owner" ${preferredRole === "owner" ? "selected" : ""}>Parking-Space Owner (List &amp; Manage Spaces)</option>
+                    </select>
+                  </div>
+                  <div class="form-grid-2">
+                    <div class="field-group">
+                      <label class="field-label" for="signup-name">Full Name *</label>
+                      <input class="input" id="signup-name" name="name" type="text" required autocomplete="name" placeholder="e.g., Jordan Taylor" />
+                    </div>
+                    <div class="field-group">
+                      <label class="field-label" for="signup-email">Email Address *</label>
+                      <input class="input" id="signup-email" name="email" type="email" required autocomplete="email" placeholder="e.g., jordan@example.com" />
+                    </div>
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="signup-password">Strong Password *</label>
+                    <input class="input" id="signup-password" name="password" type="password" minlength="8" required autocomplete="new-password" placeholder="Min 8 chars, upper, lower, number, symbol" />
+                    <span class="field-hint">Must contain 8+ characters, uppercase, lowercase, a number, and a special character (e.g., <code>!@#$%</code>).</span>
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="signup-extra">Neighborhood or Vehicle (Optional)</label>
+                    <input class="input" id="signup-extra" name="extra" type="text" placeholder="e.g., Indiranagar or Hyundai i20" />
+                  </div>
+                  <div id="signup-error" class="text-error hidden"></div>
+                  <button type="submit" class="btn btn-primary btn-block" id="signup-submit-btn">Create Account</button>
+                </div>
+              </form>`
+        }
       </div>
     `;
   }
@@ -1158,7 +1323,7 @@
 
     return `
       <div class="modal-header">
-        <h2 class="modal-title" id="modal-title">Edit Parking Space</h2>
+        <h2 class="modal-title" id="modal-title">Update Space &amp; Availability</h2>
         <button type="button" class="modal-close" id="close-modal-btn" aria-label="Close modal">×</button>
       </div>
       <div class="modal-body">
@@ -1183,6 +1348,13 @@
             </div>
           </div>
           <div class="field-group">
+            <label class="field-label" for="edit-status">Listing Availability Status</label>
+            <select class="select" id="edit-status" name="status">
+              <option value="approved" ${isLotApproved(space) ? "selected" : ""}>Approved (Visible to Drivers)</option>
+              <option value="paused" ${space.status === "paused" ? "selected" : ""}>Paused (Hidden from Search)</option>
+            </select>
+          </div>
+          <div class="field-group">
             <label class="checkbox-pill" style="width:fit-content;">
               <input type="checkbox" id="edit-24h" name="is24Hours" ${space.is24Hours ? "checked" : ""} />
               <span>Available 24/7</span>
@@ -1204,7 +1376,7 @@
           </div>
           <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:6px;">
             <button type="button" class="btn btn-secondary" id="cancel-edit-btn">Cancel</button>
-            <button type="submit" class="btn btn-primary">Save Changes</button>
+            <button type="submit" class="btn btn-primary">Save Availability</button>
           </div>
         </form>
       </div>
@@ -1239,6 +1411,11 @@
     [dateInput, startSel, endSel, paySel].forEach((el) => {
       if (el) el.addEventListener("change", refreshPricing);
     });
+
+    const needAuthBtn = document.getElementById("booking-need-auth-btn");
+    if (needAuthBtn) {
+      needAuthBtn.addEventListener("click", () => openAuthModal("driver", "login"));
+    }
 
     const form = document.getElementById("booking-request-form");
     if (form) {
@@ -1280,17 +1457,59 @@
     const closeBtn = document.getElementById("close-modal-btn");
     if (closeBtn) closeBtn.addEventListener("click", closeModal);
 
-    document.querySelectorAll("[data-switch-user]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const userId = btn.getAttribute("data-switch-user");
-        const switched = await store.switchUser(userId);
-        closeModal();
-        if (switched) {
-          showToast(`Signed in as ${switched.name} (${switched.role}).`, "success");
-          setView(switched.role === "owner" ? "owner-dashboard" : "browse");
-        }
+    document.querySelectorAll("[data-auth-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        uiState.modal.authTab = btn.getAttribute("data-auth-tab");
+        renderModal();
       });
     });
+
+    const logoutBtn = document.getElementById("logout-btn");
+    if (logoutBtn) {
+      logoutBtn.addEventListener("click", async () => {
+        await store.logoutUser();
+        closeModal();
+        showToast("You have logged out.", "success");
+        setView("browse");
+      });
+    }
+
+    const cpForm = document.getElementById("change-password-form");
+    if (cpForm) {
+      cpForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(cpForm);
+        const err = document.getElementById("cp-error");
+        err.classList.add("hidden");
+        const res = await store.changePassword(fd.get("currentPassword"), fd.get("newPassword"));
+        if (!res.ok) {
+          err.textContent = res.error;
+          err.classList.remove("hidden");
+          return;
+        }
+        cpForm.reset();
+        showToast("Password updated successfully.", "success");
+      });
+    }
+
+    const loginForm = document.getElementById("login-form");
+    if (loginForm) {
+      loginForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(loginForm);
+        const err = document.getElementById("login-error");
+        err.classList.add("hidden");
+        const res = await store.loginUser(fd.get("email"), fd.get("password"));
+        if (!res.ok) {
+          err.textContent = res.error;
+          err.classList.remove("hidden");
+          return;
+        }
+        closeModal();
+        showToast(`Welcome back, ${res.user.name}!`, "success");
+        setView(res.user.role === "owner" ? "owner-dashboard" : "browse");
+      });
+    }
 
     const form = document.getElementById("signup-form");
     if (form) {
@@ -1299,28 +1518,25 @@
         const fd = new FormData(form);
         const role = fd.get("role");
         const extra = String(fd.get("extra") || "");
+        const err = document.getElementById("signup-error");
+        err.classList.add("hidden");
         const res = await store.signUpUser({
           name: fd.get("name"),
           email: fd.get("email"),
+          password: fd.get("password"),
           role,
           neighborhood: role === "owner" ? extra : "",
           vehicle: role === "driver" ? extra : ""
         });
 
         if (!res.ok) {
-          const err = document.getElementById("signup-error");
           err.textContent = res.error;
           err.classList.remove("hidden");
           return;
         }
 
         closeModal();
-        showToast(
-          res.existed
-            ? `Welcome back, ${res.user.name}!`
-            : `Welcome to ParkShare, ${res.user.name}!`,
-          "success"
-        );
+        showToast(`Account created! Welcome to ParkShare, ${res.user.name}!`, "success");
         setView(res.user.role === "owner" ? "list-space" : "browse");
       });
     }
@@ -1358,6 +1574,7 @@
           address: String(fd.get("address")).trim(),
           hourlyPrice: Number(fd.get("hourlyPrice")),
           capacity: parseInt(fd.get("capacity"), 10),
+          status: String(fd.get("status") || "approved"),
           is24Hours: is24,
           availableFrom: from,
           availableTo: to,
@@ -1368,7 +1585,7 @@
           return;
         }
         closeModal();
-        showToast("Space details updated.", "success");
+        showToast("Space availability and details updated.", "success");
       });
     }
   }
@@ -1382,12 +1599,27 @@
 
     const openAuthBtn = document.getElementById("open-auth-btn");
     if (openAuthBtn) {
-      openAuthBtn.addEventListener("click", () => openAuthModal());
+      openAuthBtn.addEventListener("click", () => openAuthModal("driver", "login"));
     }
 
     const heroSignupBtn = document.getElementById("hero-signup-btn");
     if (heroSignupBtn) {
-      heroSignupBtn.addEventListener("click", () => openAuthModal("owner"));
+      heroSignupBtn.addEventListener("click", () => openAuthModal("owner", "signup"));
+    }
+
+    const openDriverLoginBtn = document.getElementById("open-driver-login-btn");
+    if (openDriverLoginBtn) {
+      openDriverLoginBtn.addEventListener("click", () => openAuthModal("driver", "login"));
+    }
+
+    const openDriverSignupBtn = document.getElementById("open-driver-signup-btn");
+    if (openDriverSignupBtn) {
+      openDriverSignupBtn.addEventListener("click", () => openAuthModal("driver", "signup"));
+    }
+
+    const openOwnerLoginBtn = document.getElementById("open-owner-login-btn");
+    if (openOwnerLoginBtn) {
+      openOwnerLoginBtn.addEventListener("click", () => openAuthModal("owner", "login"));
     }
 
     const heroScroll = document.getElementById("hero-scroll-search");
@@ -1480,7 +1712,8 @@
         const nextStatus = btn.getAttribute("data-booking-action");
         const res = await store.updateBookingStatus(bookingId, nextStatus);
         if (res.ok) {
-          showToast(`Booking marked as ${nextStatus}.`, "success");
+          const code = (res.booking && (res.booking.bookingCode || res.booking.id)) || bookingId;
+          showToast(`Booking ${code} status updated to ${nextStatus}.`, "success");
         } else {
           showToast(res.error || "Could not update booking.", "error");
         }
@@ -1533,7 +1766,7 @@
 
     const openOwnerSignupBtn = document.getElementById("open-owner-signup-btn");
     if (openOwnerSignupBtn) {
-      openOwnerSignupBtn.addEventListener("click", () => openAuthModal("owner"));
+      openOwnerSignupBtn.addEventListener("click", () => openAuthModal("owner", "signup"));
     }
 
     attachListSpaceFormHandlers();
@@ -1572,17 +1805,31 @@
     const fileInput = document.getElementById("space-photo-upload");
     if (fileInput) {
       fileInput.addEventListener("change", () => {
-        const files = Array.from(fileInput.files || []).slice(0, 5);
-        files.forEach((file) => {
+        const allowedTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+        const files = Array.from(fileInput.files || []);
+        for (const file of files) {
+          if (uiState.listFormDraft.photos.length >= 6) {
+            showToast("Maximum 6 photos allowed per listing.", "error");
+            break;
+          }
+          if (!allowedTypes.has((file.type || "").toLowerCase())) {
+            showToast(`Skipped "${file.name}": only PNG, JPEG, WebP, or GIF images are allowed.`, "error");
+            continue;
+          }
+          if (file.size > 2 * 1024 * 1024) {
+            showToast(`Skipped "${file.name}": photo must be 2 MB or smaller.`, "error");
+            continue;
+          }
           const reader = new FileReader();
           reader.onload = () => {
-            if (typeof reader.result === "string") {
-              uiState.listFormDraft.photos.push(reader.result);
+            if (typeof reader.result === "string" && uiState.listFormDraft.photos.length < 6) {
+              uiState.listFormDraft.photos.push(safePhotoUrl(reader.result));
               refreshDraftPhotoPreviews();
             }
           };
           reader.readAsDataURL(file);
-        });
+        }
+        fileInput.value = "";
       });
     }
 
@@ -1649,7 +1896,7 @@
       .map(
         (url, idx) => `
           <div class="photo-thumb-wrap">
-            <img src="${escapeHtml(url)}" alt="Selected space photo ${idx + 1}" />
+            <img src="${escapeHtml(safePhotoUrl(url))}" alt="Selected space photo ${idx + 1}" />
             <button type="button" class="photo-remove-btn" data-remove-draft-photo="${idx}" title="Remove photo">×</button>
           </div>
         `
@@ -1721,7 +1968,11 @@
     const resetBtn = document.getElementById("reset-demo-btn");
     if (resetBtn) {
       resetBtn.addEventListener("click", async () => {
-        await store.resetDemoData();
+        const res = await store.resetDemoData();
+        if (res && !res.ok) {
+          showToast(res.error || "Could not reset sample data.", "error");
+          return;
+        }
         showToast("Sample listings, bookings, and users restored in local database.", "success");
       });
     }

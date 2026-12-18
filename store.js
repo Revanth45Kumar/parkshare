@@ -2,7 +2,6 @@
   "use strict";
 
   const STORAGE_KEY = "parkshare_state_v1";
-  const USER_PREF_KEY = "parkshare_current_user_v1";
   const PLATFORM_FEE_RATE = 0.1;
 
   function roundCurrency(value) {
@@ -34,6 +33,36 @@
 
   function isLotApproved(listing) {
     return listing && (listing.status === "approved" || listing.status === "active");
+  }
+
+  const COMMON_WEAK_PASSWORDS = new Set([
+    "password@1", "password@123", "password#1", "admin@123", "welcome@1",
+    "qwerty@123", "12345678a!", "parkshare@1", "parkshare#1", "test@1234"
+  ]);
+
+  function validatePasswordStrength(password) {
+    if (typeof password !== "string" || password.length < 8) {
+      return "Password must be at least 8 characters long.";
+    }
+    if (password.length > 128) {
+      return "Password must not exceed 128 characters.";
+    }
+    if (COMMON_WEAK_PASSWORDS.has(password.toLowerCase())) {
+      return "Please choose a less common password.";
+    }
+    if (!/[A-Z]/.test(password)) {
+      return "Password must include at least one uppercase letter.";
+    }
+    if (!/[a-z]/.test(password)) {
+      return "Password must include at least one lowercase letter.";
+    }
+    if (!/[0-9]/.test(password)) {
+      return "Password must include at least one number.";
+    }
+    if (!/[^A-Za-z0-9]/.test(password)) {
+      return "Password must include at least one special character (e.g., !@#$%).";
+    }
+    return null;
   }
 
   function calculateBookingPricing(hourlyPrice, startTime, endTime) {
@@ -92,6 +121,7 @@
         const raw = global.localStorage.getItem(STORAGE_KEY);
         if (!raw) {
           const initial = cloneInitialState();
+          initial.occupiedSlots = [];
           this.persistFallback(initial);
           return initial;
         }
@@ -99,9 +129,11 @@
         if (!parsed || !Array.isArray(parsed.users) || !Array.isArray(parsed.listings) || !Array.isArray(parsed.bookings)) {
           throw new Error("Invalid state");
         }
+        parsed.occupiedSlots = Array.isArray(parsed.occupiedSlots) ? parsed.occupiedSlots : [];
         return parsed;
       } catch (_err) {
         const initial = cloneInitialState();
+        initial.occupiedSlots = [];
         this.persistFallback(initial);
         return initial;
       }
@@ -113,22 +145,6 @@
         global.localStorage.setItem(STORAGE_KEY, JSON.stringify(stateToSave || this.state));
       } catch (_err) {
         // Ignore storage quota errors
-      }
-    }
-
-    getSavedUserId() {
-      try {
-        return global.localStorage.getItem(USER_PREF_KEY) || "driver-alex";
-      } catch (_err) {
-        return "driver-alex";
-      }
-    }
-
-    saveUserId(userId) {
-      try {
-        if (userId) global.localStorage.setItem(USER_PREF_KEY, userId);
-      } catch (_err) {
-        // Ignore
       }
     }
 
@@ -149,17 +165,22 @@
     }
 
     async apiRequest(path, options) {
-      const opts = Object.assign({ headers: {} }, options || {});
-      opts.headers = Object.assign(
-        {
-          "Content-Type": "application/json",
-          "X-User-Id": this.state.currentUserId || this.getSavedUserId()
-        },
-        opts.headers
-      );
+      const opts = Object.assign({ credentials: "same-origin", headers: {} }, options || {});
+      opts.headers = Object.assign({ "Content-Type": "application/json" }, opts.headers);
       const res = await global.fetch(path, opts);
       const data = await res.json();
       return { status: res.status, data };
+    }
+
+    applyServerState(data) {
+      this.state = {
+        currentUser: data.currentUser || null,
+        currentUserId: data.currentUser ? data.currentUser.id : null,
+        users: Array.isArray(data.users) ? data.users : [],
+        listings: Array.isArray(data.listings) ? data.listings : [],
+        bookings: Array.isArray(data.bookings) ? data.bookings : [],
+        occupiedSlots: Array.isArray(data.occupiedSlots) ? data.occupiedSlots : []
+      };
     }
 
     async init() {
@@ -171,7 +192,7 @@
       }
 
       try {
-        const health = await global.fetch("/api/health");
+        const health = await global.fetch("/api/health", { credentials: "same-origin" });
         if (!health.ok) throw new Error("Local API unavailable");
         const healthJson = await health.json();
         if (!healthJson || !healthJson.ok) throw new Error("Local API invalid");
@@ -183,17 +204,7 @@
         });
         if (data && data.ok) {
           this.dbMode = "sqlite";
-          const savedId = this.getSavedUserId();
-          const validSaved = data.users.some((u) => u.id === savedId);
-          this.state = {
-            users: data.users,
-            listings: data.listings,
-            bookings: data.bookings,
-            currentUserId: validSaved ? savedId : (data.users[0] ? data.users[0].id : null)
-          };
-          this.saveUserId(this.state.currentUserId);
-          // Re-fetch with validated X-User-Id so owner-private listings are included
-          await this.syncFromSqlite();
+          this.applyServerState(data);
           this.notify();
           return;
         }
@@ -207,9 +218,7 @@
       if (this.dbMode !== "sqlite") return;
       const { data } = await this.apiRequest("/api/state", { method: "GET" });
       if (data && data.ok) {
-        this.state.users = data.users;
-        this.state.listings = data.listings;
-        this.state.bookings = data.bookings;
+        this.applyServerState(data);
       }
     }
 
@@ -220,26 +229,25 @@
           method: "POST",
           body: JSON.stringify(seedPayload)
         });
-        if (data && data.ok) {
-          this.state = {
-            users: data.users,
-            listings: data.listings,
-            bookings: data.bookings,
-            currentUserId: "driver-alex"
-          };
-          this.saveUserId("driver-alex");
-          await this.syncFromSqlite();
-          this.notify();
+        if (!data || !data.ok) {
+          return data || { ok: false, error: "Could not reset sample data." };
         }
-        return;
+        this.applyServerState(data);
+        this.notify();
+        return { ok: true };
       }
 
       this.state = cloneInitialState();
+      this.state.occupiedSlots = [];
       this.notify();
+      return { ok: true };
     }
 
     getCurrentUser() {
-      return this.state.users.find((u) => u.id === this.state.currentUserId) || this.state.users[0] || null;
+      if (this.dbMode === "sqlite") {
+        return this.state.currentUser || null;
+      }
+      return this.state.users.find((u) => u.id === this.state.currentUserId) || null;
     }
 
     getUserById(userId) {
@@ -247,13 +255,11 @@
     }
 
     async switchUser(userId) {
+      // Disabled in authenticated SQLite mode so users cannot impersonate another account
+      if (this.dbMode === "sqlite") return null;
       const target = this.getUserById(userId);
       if (!target) return null;
       this.state.currentUserId = target.id;
-      this.saveUserId(target.id);
-      if (this.dbMode === "sqlite") {
-        await this.syncFromSqlite();
-      }
       this.notify();
       return target;
     }
@@ -261,9 +267,19 @@
     async signUpUser(payload) {
       const name = (payload.name || "").trim();
       const email = (payload.email || "").trim().toLowerCase();
-      const role = payload.role === "owner" ? "owner" : "driver";
+      const password = String(payload.password || "");
+      const role = payload.role === "owner" ? "owner" : payload.role === "driver" ? "driver" : "";
+
       if (!name || !email) {
         return { ok: false, error: "Please enter your name and email address." };
+      }
+      if (!role) {
+        return { ok: false, error: "Please choose whether you are registering as a driver or parking owner." };
+      }
+
+      const pwError = validatePasswordStrength(password);
+      if (pwError) {
+        return { ok: false, error: pwError };
       }
 
       if (this.dbMode === "sqlite") {
@@ -272,14 +288,13 @@
           body: JSON.stringify({
             name,
             email,
+            password,
             role,
             neighborhood: (payload.neighborhood || "").trim(),
             vehicle: (payload.vehicle || "").trim()
           })
         });
         if (!data || !data.ok) return data || { ok: false, error: "Sign up failed." };
-        this.state.currentUserId = data.user.id;
-        this.saveUserId(data.user.id);
         await this.syncFromSqlite();
         this.notify();
         return data;
@@ -287,10 +302,7 @@
 
       const existing = this.state.users.find((u) => u.email.toLowerCase() === email);
       if (existing) {
-        this.state.currentUserId = existing.id;
-        this.saveUserId(existing.id);
-        this.notify();
-        return { ok: true, user: existing, existed: true };
+        return { ok: false, error: "An account with this email address already exists. Please log in instead." };
       }
 
       const newUser = {
@@ -305,9 +317,57 @@
 
       this.state.users.push(newUser);
       this.state.currentUserId = newUser.id;
-      this.saveUserId(newUser.id);
       this.notify();
-      return { ok: true, user: newUser, existed: false };
+      return { ok: true, user: newUser };
+    }
+
+    async loginUser(email, password) {
+      const cleanEmail = String(email || "").trim().toLowerCase();
+      const pw = String(password || "");
+      if (!cleanEmail || !pw) {
+        return { ok: false, error: "Please enter both email and password." };
+      }
+
+      if (this.dbMode === "sqlite") {
+        const { data } = await this.apiRequest("/api/login", {
+          method: "POST",
+          body: JSON.stringify({ email: cleanEmail, password: pw })
+        });
+        if (!data || !data.ok) {
+          return data || { ok: false, error: "Invalid email or password." };
+        }
+        await this.syncFromSqlite();
+        this.notify();
+        return data;
+      }
+
+      return { ok: false, error: "Email/password login requires running the local Python server (server.py)." };
+    }
+
+    async logoutUser() {
+      if (this.dbMode === "sqlite") {
+        await this.apiRequest("/api/logout", { method: "POST", body: JSON.stringify({}) });
+        await this.syncFromSqlite();
+        this.notify();
+        return { ok: true };
+      }
+      this.state.currentUserId = null;
+      this.notify();
+      return { ok: true };
+    }
+
+    async changePassword(currentPassword, newPassword) {
+      const pwErr = validatePasswordStrength(String(newPassword || ""));
+      if (pwErr) return { ok: false, error: pwErr };
+
+      if (this.dbMode === "sqlite") {
+        const { data } = await this.apiRequest("/api/password/change", {
+          method: "POST",
+          body: JSON.stringify({ currentPassword, newPassword })
+        });
+        return data || { ok: false, error: "Could not update password." };
+      }
+      return { ok: false, error: "Password updates require running the local Python server (server.py)." };
     }
 
     getListings() {
@@ -330,17 +390,25 @@
       return reqStart >= availStart && reqEnd <= availEnd;
     }
 
+    getOccupiedWindowsForSpaceDate(spaceId, date) {
+      if (this.dbMode === "sqlite") {
+        return (this.state.occupiedSlots || []).filter(
+          (s) => s.spaceId === spaceId && s.date === date && (s.status === "pending" || s.status === "approved")
+        );
+      }
+      return this.state.bookings.filter(
+        (b) => b.spaceId === spaceId && b.date === date && (b.status === "pending" || b.status === "approved")
+      );
+    }
+
     getOverlappingBookingsCount(spaceId, date, startTime, endTime) {
       const reqStart = timeToMinutes(startTime);
       const reqEnd = timeToMinutes(endTime);
       if (!date || reqStart === null || reqEnd === null) return 0;
 
-      return this.state.bookings.filter((b) => {
-        if (b.spaceId !== spaceId) return false;
-        if (b.date !== date) return false;
-        if (b.status !== "pending" && b.status !== "approved") return false;
-        const bStart = timeToMinutes(b.startTime);
-        const bEnd = timeToMinutes(b.endTime);
+      return this.getOccupiedWindowsForSpaceDate(spaceId, date).filter((slot) => {
+        const bStart = timeToMinutes(slot.startTime);
+        const bEnd = timeToMinutes(slot.endTime);
         return reqStart < bEnd && reqEnd > bStart;
       }).length;
     }
@@ -386,7 +454,7 @@
     async createListing(payload) {
       const user = this.getCurrentUser();
       if (!user || user.role !== "owner") {
-        return { ok: false, error: "Please sign up or switch to an Owner account to list a space." };
+        return { ok: false, error: "Please log in or sign up as an Owner to list a space." };
       }
 
       const title = (payload.title || "").trim();
@@ -517,7 +585,7 @@
     async createBooking(payload) {
       const user = this.getCurrentUser();
       if (!user) {
-        return { ok: false, error: "Please sign in to request a booking." };
+        return { ok: false, error: "Please log in or sign up to request a booking." };
       }
 
       const listing = this.getListingById(payload.spaceId);
@@ -640,6 +708,7 @@
     formatTime12h,
     formatMoney,
     isLotApproved,
+    validatePasswordStrength,
     calculateBookingPricing
   };
 

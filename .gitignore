@@ -3,6 +3,11 @@ parkshare.db
 parkshare.db-shm
 parkshare.db-wal
 
+# Environment secrets
+.env
+.env.*
+!.env.example
+
 # Python & OS files
 __pycache__/
 *.pyc
