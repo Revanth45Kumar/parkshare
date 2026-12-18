@@ -128,6 +128,7 @@
   function updateModeBanner() {
     const pill = document.getElementById("mode-pill");
     const desc = document.getElementById("mode-description");
+    const resetBtn = document.getElementById("reset-demo-btn");
     const isSqlite = store.isSqliteMode();
 
     if (pill) {
@@ -137,6 +138,9 @@
       desc.innerHTML = isSqlite
         ? `Stored locally in <strong>parkshare.db (SQLite)</strong> · <strong>Simulated payments only</strong> — no real card or bank details collected.`
         : `Stored locally in your browser · <strong>Simulated payments only</strong> — no real card or bank details collected.`;
+    }
+    if (resetBtn) {
+      resetBtn.classList.toggle("hidden", isSqlite && !store.demoSeed);
     }
   }
 
@@ -1255,27 +1259,36 @@
                 </form>
 
                 <div class="section-card" style="margin:0;">
-                  <h3 style="margin:0 0 8px;">New or Returning User?</h3>
-                  <p class="muted-text" style="margin-top:0;">
-                    Use <strong>Create Account</strong> to register as a Driver or Parking-Space Owner with a strong password, or log in with an existing account.
-                  </p>
-                  <div style="display:grid; gap:8px; font-size:0.86rem;">
-                    <div class="demo-user-card">
-                      <div>
-                        <strong>Sample Owner</strong> <span class="role-pill owner">owner</span>
-                        <div class="muted-text">maya.lin@parkshare.demo</div>
-                      </div>
-                    </div>
-                    <div class="demo-user-card">
-                      <div>
-                        <strong>Sample Driver</strong> <span class="role-pill driver">driver</span>
-                        <div class="muted-text">alex.kim@parkshare.demo</div>
-                      </div>
-                    </div>
-                  </div>
-                  <p class="muted-text" style="margin-bottom:0; margin-top:10px; font-size:0.8rem;">
-                    Sample accounts use the password configured in <code>.env</code> (<code>PARKSHARE_DEMO_PASSWORD</code>). Once logged in, you can update your password inside My Account.
-                  </p>
+                  ${
+                    isSqlite
+                      ? `<h3 style="margin:0 0 8px;">New or Returning User?</h3>
+                         <p class="muted-text" style="margin-top:0;">
+                           Use <strong>Create Account</strong> to register as a Driver or Parking-Space Owner, or log in with your email and password.
+                         </p>
+                         <p class="muted-text" style="margin-bottom:0; font-size:0.82rem;">
+                           Once logged in, you can update your password inside My Account.
+                         </p>`
+                      : `<h3 style="margin:0 0 8px;">Switch Sample Account (Browser Mode)</h3>
+                         <p class="muted-text" style="margin-top:0;">Switch between sample owners and drivers in browser-only mode.</p>
+                         <div style="display:grid; gap:8px;">
+                           ${store.state.users
+                             .map(
+                               (u) => `
+                                 <div class="demo-user-card">
+                                   <div>
+                                     <div style="font-weight:700; font-size:0.92rem;">${escapeHtml(u.name)}</div>
+                                     <div class="muted-text" style="font-size:0.78rem;">${escapeHtml(u.email)}</div>
+                                   </div>
+                                   <div style="display:flex; align-items:center; gap:6px;">
+                                     <span class="role-pill ${escapeHtml(u.role)}">${escapeHtml(u.role)}</span>
+                                     <button type="button" class="btn btn-secondary btn-sm" data-switch-user="${escapeHtml(u.id)}">Use</button>
+                                   </div>
+                                 </div>
+                               `
+                             )
+                             .join("")}
+                         </div>`
+                  }
                 </div>
               </div>`
             : `<form id="signup-form" class="section-card" style="margin:0;">
@@ -1300,9 +1313,8 @@
                     </div>
                   </div>
                   <div class="field-group">
-                    <label class="field-label" for="signup-password">Strong Password *</label>
-                    <input class="input" id="signup-password" name="password" type="password" minlength="8" required autocomplete="new-password" placeholder="Min 8 chars, upper, lower, number, symbol" />
-                    <span class="field-hint">Must contain 8+ characters, uppercase, lowercase, a number, and a special character (e.g., <code>!@#$%</code>).</span>
+                    <label class="field-label" for="signup-password">Password (min 8 chars) *</label>
+                    <input class="input" id="signup-password" name="password" type="password" minlength="8" maxlength="128" required autocomplete="new-password" placeholder="At least 8 characters" />
                   </div>
                   <div class="field-group">
                     <label class="field-label" for="signup-extra">Neighborhood or Vehicle (Optional)</label>
@@ -1464,10 +1476,24 @@
       });
     });
 
+    const isSqlite = store.isSqliteMode();
+
+    document.querySelectorAll("[data-switch-user]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (isSqlite) return;
+        const switched = await store.switchUser(btn.getAttribute("data-switch-user"));
+        closeModal();
+        if (switched) {
+          showToast(`Switched to ${switched.name} (${switched.role}).`, "success");
+          setView(switched.role === "owner" ? "owner-dashboard" : "browse");
+        }
+      });
+    });
+
     const logoutBtn = document.getElementById("logout-btn");
     if (logoutBtn) {
       logoutBtn.addEventListener("click", async () => {
-        await store.logoutUser();
+        await store.logout();
         closeModal();
         showToast("You have logged out.", "success");
         setView("browse");
@@ -1499,7 +1525,7 @@
         const fd = new FormData(loginForm);
         const err = document.getElementById("login-error");
         err.classList.add("hidden");
-        const res = await store.loginUser(fd.get("email"), fd.get("password"));
+        const res = await store.login(fd.get("email"), fd.get("password"));
         if (!res.ok) {
           err.textContent = res.error;
           err.classList.remove("hidden");

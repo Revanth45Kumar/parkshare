@@ -6,3 +6,6 @@ services:
     buildCommand: ""
     startCommand: python3 server.py
     healthCheckPath: /api/health
+    envVars:
+      - key: PARKSHARE_ENV
+        value: production

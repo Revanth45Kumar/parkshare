@@ -113,6 +113,7 @@
     constructor() {
       this.listeners = [];
       this.dbMode = "browser"; // "sqlite" when server.py API is reachable, else "browser"
+      this.demoSeed = true;
       this.state = this.loadFallbackState();
     }
 
@@ -174,12 +175,12 @@
 
     applyServerState(data) {
       this.state = {
-        currentUser: data.currentUser || null,
-        currentUserId: data.currentUser ? data.currentUser.id : null,
+        me: data.me || null,
+        currentUserId: data.me ? data.me.id : null,
         users: Array.isArray(data.users) ? data.users : [],
         listings: Array.isArray(data.listings) ? data.listings : [],
         bookings: Array.isArray(data.bookings) ? data.bookings : [],
-        occupiedSlots: Array.isArray(data.occupiedSlots) ? data.occupiedSlots : []
+        occupied: Array.isArray(data.occupied) ? data.occupied : []
       };
     }
 
@@ -197,11 +198,19 @@
         const healthJson = await health.json();
         if (!healthJson || !healthJson.ok) throw new Error("Local API invalid");
 
-        const seedPayload = cloneInitialState();
-        const { data } = await this.apiRequest("/api/seed", {
-          method: "POST",
-          body: JSON.stringify(seedPayload)
-        });
+        this.demoSeed = Boolean(healthJson.demoSeed);
+        if (this.demoSeed) {
+          try {
+            await this.apiRequest("/api/seed", {
+              method: "POST",
+              body: JSON.stringify(cloneInitialState())
+            });
+          } catch (_seedErr) {
+            // Ignore seed errors
+          }
+        }
+
+        const { data } = await this.apiRequest("/api/state", { method: "GET" });
         if (data && data.ok) {
           this.dbMode = "sqlite";
           this.applyServerState(data);
@@ -245,7 +254,7 @@
 
     getCurrentUser() {
       if (this.dbMode === "sqlite") {
-        return this.state.currentUser || null;
+        return this.state.me || null;
       }
       return this.state.users.find((u) => u.id === this.state.currentUserId) || null;
     }
@@ -390,10 +399,18 @@
       return reqStart >= availStart && reqEnd <= availEnd;
     }
 
+    async login(email, password) {
+      return this.loginUser(email, password);
+    }
+
+    async logout() {
+      return this.logoutUser();
+    }
+
     getOccupiedWindowsForSpaceDate(spaceId, date) {
       if (this.dbMode === "sqlite") {
-        return (this.state.occupiedSlots || []).filter(
-          (s) => s.spaceId === spaceId && s.date === date && (s.status === "pending" || s.status === "approved")
+        return (this.state.occupied || []).filter(
+          (s) => s.spaceId === spaceId && s.date === date
         );
       }
       return this.state.bookings.filter(
@@ -406,11 +423,25 @@
       const reqEnd = timeToMinutes(endTime);
       if (!date || reqStart === null || reqEnd === null) return 0;
 
-      return this.getOccupiedWindowsForSpaceDate(spaceId, date).filter((slot) => {
-        const bStart = timeToMinutes(slot.startTime);
-        const bEnd = timeToMinutes(slot.endTime);
-        return reqStart < bEnd && reqEnd > bStart;
-      }).length;
+      const events = [];
+      for (const slot of this.getOccupiedWindowsForSpaceDate(spaceId, date)) {
+        const s = timeToMinutes(slot.startTime);
+        const e = timeToMinutes(slot.endTime);
+        if (s === null || e === null) continue;
+        const cs = Math.max(s, reqStart);
+        const ce = Math.min(e, reqEnd);
+        if (cs < ce) {
+          events.push([cs, 1], [ce, -1]);
+        }
+      }
+      events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      let curr = 0;
+      let peak = 0;
+      for (const [, delta] of events) {
+        curr += delta;
+        if (curr > peak) peak = curr;
+      }
+      return peak;
     }
 
     checkAvailability(spaceId, date, startTime, endTime) {
