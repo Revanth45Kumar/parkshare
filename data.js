@@ -1,6 +1,15 @@
 (function (global) {
   "use strict";
 
+  function escapeXml(text) {
+    return String(text ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&apos;");
+  }
+
   function svgDataUrl(svg) {
     return "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(svg.trim());
   }
@@ -86,8 +95,8 @@
         <circle cx="90" cy="360" r="140" fill="#ffffff" fill-opacity="0.05"/>
         ${scene}
         <rect x="32" y="28" width="270" height="52" rx="12" fill="#0f172a" fill-opacity="0.55"/>
-        <text x="48" y="51" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="700" fill="#ffffff">${label}</text>
-        <text x="48" y="70" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="500" fill="#cbd5e1">${sublabel}</text>
+        <text x="48" y="51" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="700" fill="#ffffff">${escapeXml(label)}</text>
+        <text x="48" y="70" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="500" fill="#cbd5e1">${escapeXml(sublabel)}</text>
       </svg>
     `);
   }
