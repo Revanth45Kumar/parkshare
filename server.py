@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import sqlite3
 import sys
 import threading
@@ -22,6 +23,7 @@ import time
 import traceback
 from urllib.parse import unquote, urlparse
 import uuid
+from zoneinfo import ZoneInfo
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -69,8 +71,18 @@ MAX_LISTING_JSON_BYTES = 3 * 1024 * 1024
 MAX_PHOTO_BYTES = 600 * 1024
 MAX_PHOTOS_PER_LOT = 4
 ALLOWED_PAYMENT_METHODS = ("Demo Wallet (Simulated)", "Pay at Gate (Simulated)")
-STATIC_ALLOWLIST = {"index.html", "styles.css", "data.js", "store.js", "app.js"}
+STATIC_ALLOWLIST = {"index.html", "styles.css", "data.js", "store.js", "app.js", "terms.html"}
+TERMS_VERSION = os.environ.get("PARKSHARE_TERMS_VERSION", "1.0").strip() or "1.0"
+MAX_PENDING_PER_DRIVER = 3
+MAX_ACTIVE_PER_DRIVER = 10
 
+BUSINESS_TZ_NAME = os.environ.get("PARKSHARE_TZ", "Asia/Kolkata").strip() or "Asia/Kolkata"
+try:
+    BUSINESS_TZ = ZoneInfo(BUSINESS_TZ_NAME)
+except Exception:
+    BUSINESS_TZ = timezone(timedelta(hours=5, minutes=30), name="IST")
+
+TRUST_PROXY = env_bool("PARKSHARE_TRUST_PROXY", bool(os.environ.get("RENDER")))
 ENABLE_DEMO_SEED = env_bool("PARKSHARE_ENABLE_DEMO_SEED", not IS_PRODUCTION)
 ENABLE_RESET = env_bool("PARKSHARE_ENABLE_RESET", not IS_PRODUCTION)
 SECURE_COOKIES = env_bool("PARKSHARE_SECURE_COOKIES", IS_PRODUCTION)
@@ -85,12 +97,41 @@ SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 RASTER_DATA_URI_RE = re.compile(r"^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE)
 
 
+def business_now() -> datetime:
+    return datetime.now(BUSINESS_TZ)
+
+
+def business_today() -> date:
+    return business_now().date()
+
+
 def offset_date(days_from_today: int) -> str:
-    return (date.today() + timedelta(days=days_from_today)).isoformat()
+    return (business_today() + timedelta(days=days_from_today)).isoformat()
 
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def email_hash_prefix(email: str) -> str:
+    return hashlib.sha256((email or "").strip().lower().encode("utf-8")).hexdigest()[:12]
+
+
+def audit(event: str, **fields) -> None:
+    record = {"ts": utc_now_iso(), "event": event}
+    record.update(fields)
+    try:
+        print(json.dumps(record, separators=(",", ":")), file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
+class BadRequestError(ValueError):
+    pass
+
+
+class PayloadTooLargeError(ValueError):
+    pass
 
 
 def time_to_minutes(time_str: str):
@@ -285,7 +326,9 @@ def init_db() -> None:
                 role TEXT NOT NULL CHECK (role IN ('owner', 'driver')),
                 neighborhood TEXT NOT NULL DEFAULT '',
                 vehicle TEXT NOT NULL DEFAULT '',
-                joined_at TEXT NOT NULL
+                joined_at TEXT NOT NULL,
+                terms_version TEXT NOT NULL DEFAULT '',
+                terms_accepted_at TEXT NOT NULL DEFAULT ''
             );
 
             CREATE TABLE IF NOT EXISTS sessions (
@@ -348,10 +391,14 @@ def init_db() -> None:
             """
         )
 
-        # Repeatable ALTER TABLE migration for profiles.password_hash
+        # Repeatable ALTER TABLE migrations for profiles
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(profiles)").fetchall()]
         if "password_hash" not in cols:
             conn.execute("ALTER TABLE profiles ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''")
+        if "terms_version" not in cols:
+            conn.execute("ALTER TABLE profiles ADD COLUMN terms_version TEXT NOT NULL DEFAULT ''")
+        if "terms_accepted_at" not in cols:
+            conn.execute("ALTER TABLE profiles ADD COLUMN terms_accepted_at TEXT NOT NULL DEFAULT ''")
 
         # Migrate old sessions table if it used user_id instead of profile_id
         sess_cols = [r["name"] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()]
@@ -704,37 +751,73 @@ def validate_listing_fields(fields: dict):
 
 
 class ParkShareHandler(SimpleHTTPRequestHandler):
+    timeout = 20
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(BASE_DIR), **kwargs)
+
+    def handle(self):
+        try:
+            super().handle()
+        except (socket.timeout, TimeoutError, ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
+            self.close_connection = True
 
     def log_message(self, format, *args):
         super().log_message(format, *args)
 
     def _send_json(self, status_code: int, payload: dict, extra_headers=None) -> None:
+        code_int = int(status_code)
+        if code_int in (401, 403, 429):
+            audit(
+                "denied",
+                status=code_int,
+                method=getattr(self, "command", ""),
+                path=urlparse(getattr(self, "path", "")).path,
+                ip=self._client_ip(),
+            )
         body = json.dumps(payload).encode("utf-8")
-        self.send_response(status_code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "same-origin")
-        if extra_headers:
-            for k, v in extra_headers:
-                self.send_header(k, v)
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "same-origin")
+            if extra_headers:
+                for k, v in extra_headers:
+                    self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+        except (socket.timeout, TimeoutError, ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
+            self.close_connection = True
 
     def _read_json_body(self, max_bytes: int = MAX_JSON_BYTES) -> dict:
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        if length <= 0:
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None or raw_len.strip() == "":
+            return {}
+        try:
+            length = int(raw_len.strip())
+        except ValueError:
+            raise BadRequestError("Invalid Content-Length header.")
+        if length < 0:
+            raise BadRequestError("Invalid Content-Length header.")
+        if length == 0:
             return {}
         if length > max_bytes:
-            raise ValueError("Payload too large")
+            raise PayloadTooLargeError("Payload too large")
         raw = self.rfile.read(length)
+        if len(raw) < length:
+            raise BadRequestError("Incomplete request body.")
         return json.loads(raw.decode("utf-8"))
 
     def _client_ip(self) -> str:
+        if TRUST_PROXY:
+            xff = (self.headers.get("X-Forwarded-For") or "").strip()
+            if xff:
+                parts = [p.strip() for p in xff.split(",") if p.strip()]
+                if parts:
+                    return parts[-1]
         return self.client_address[0] if getattr(self, "client_address", None) else "127.0.0.1"
 
     def _check_csrf_and_json_headers(self, require_json: bool = True):
@@ -814,7 +897,12 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
                 {"ok": True, "database": str(DB_PATH.name), "demoSeed": ENABLE_DEMO_SEED},
             )
 
-        rel_path = "index.html" if parsed.path == "/" else parsed.path.lstrip("/")
+        if parsed.path == "/":
+            rel_path = "index.html"
+        elif parsed.path == "/terms":
+            rel_path = "terms.html"
+        else:
+            rel_path = parsed.path.lstrip("/")
         if rel_path in STATIC_ALLOWLIST and (BASE_DIR / rel_path).is_file():
             self.path = "/" + rel_path
             return super().do_GET()
@@ -830,8 +918,13 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
         max_bytes = MAX_LISTING_JSON_BYTES if parsed.path == "/api/listings" else MAX_JSON_BYTES
         try:
             body = self._read_json_body(max_bytes=max_bytes)
-        except ValueError:
+        except PayloadTooLargeError:
             return self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": "Request payload too large."})
+        except (socket.timeout, TimeoutError, ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
+            self.close_connection = True
+            return
+        except BadRequestError as br:
+            return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(br)})
         except Exception:
             return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid JSON body."})
 
@@ -868,8 +961,13 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
         max_bytes = MAX_LISTING_JSON_BYTES if parsed.path.startswith("/api/listings/") else MAX_JSON_BYTES
         try:
             body = self._read_json_body(max_bytes=max_bytes)
-        except ValueError:
+        except PayloadTooLargeError:
             return self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": "Request payload too large."})
+        except (socket.timeout, TimeoutError, ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
+            self.close_connection = True
+            return
+        except BadRequestError as br:
+            return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(br)})
         except Exception:
             return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid JSON body."})
 
@@ -1040,6 +1138,8 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
             return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Please enter a valid email address."})
         if role not in ("owner", "driver"):
             return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Please choose driver or owner."})
+        if body.get("acceptTerms") is not True:
+            return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "You must confirm you are 18+ and agree to the Terms to create an account."})
 
         pw_err = validate_password_strength(password)
         if pw_err:
@@ -1056,17 +1156,19 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
 
             new_id = f"{role}-{uuid.uuid4().hex[:8]}"
             joined_at = offset_date(0)
+            terms_accepted_at = utc_now_iso()
             pw_hash = hash_password(password)
             conn.execute(
                 """
-                INSERT INTO profiles (id, full_name, email, password_hash, role, neighborhood, vehicle, joined_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO profiles (id, full_name, email, password_hash, role, neighborhood, vehicle, joined_at, terms_version, terms_accepted_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (new_id, name, email, pw_hash, role, neighborhood, vehicle, joined_at),
+                (new_id, name, email, pw_hash, role, neighborhood, vehicle, joined_at, TERMS_VERSION, terms_accepted_at),
             )
             token = create_session_row(conn, new_id)
             conn.commit()
             created = conn.execute("SELECT * FROM profiles WHERE id = ?", (new_id,)).fetchone()
+            audit("signup", userId=new_id, role=role, ip=client_ip, termsVersion=TERMS_VERSION)
             return self._send_json(
                 HTTPStatus.CREATED,
                 {"ok": True, "user": row_to_user(created, include_private=True)},
@@ -1109,11 +1211,13 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
             stored_hash = user["password_hash"] if user else DUMMY_HASH
             if not verify_password(password, stored_hash) or not user:
                 LOGIN_RATE_LIMITER.record_attempt(acct_key)
+                audit("login_failed", emailHash=email_hash_prefix(email), ip=client_ip)
                 return self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": generic_err})
 
             LOGIN_RATE_LIMITER.clear(acct_key)
             token = create_session_row(conn, user["id"])
             conn.commit()
+            audit("login", userId=user["id"], role=user["role"], ip=client_ip)
             return self._send_json(
                 HTTPStatus.OK,
                 {"ok": True, "user": row_to_user(user, include_private=True)},
@@ -1174,6 +1278,7 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
             conn.execute("DELETE FROM sessions WHERE profile_id = ?", (user["id"],))
             new_token = create_session_row(conn, user["id"])
             conn.commit()
+            audit("password_changed", userId=user["id"], ip=self._client_ip())
             return self._send_json(
                 HTTPStatus.OK,
                 {"ok": True, "message": "Password updated successfully."},
@@ -1231,6 +1336,7 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
             )
             conn.commit()
             created = conn.execute("SELECT * FROM parking_lots WHERE id = ?", (lot_id,)).fetchone()
+            audit("listing_created", listingId=lot_id, ownerId=owner["id"], ip=self._client_ip())
             return self._send_json(HTTPStatus.CREATED, {"ok": True, "listing": row_to_listing(created, include_private=True)})
         except Exception:
             conn.rollback()
@@ -1310,6 +1416,7 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
             )
             conn.commit()
             updated = conn.execute("SELECT * FROM parking_lots WHERE id = ?", (lot_id,)).fetchone()
+            audit("listing_updated", listingId=lot_id, ownerId=user["id"], status=next_status, ip=self._client_ip())
             return self._send_json(HTTPStatus.OK, {"ok": True, "listing": row_to_listing(updated, include_private=True)})
         except Exception:
             conn.rollback()
@@ -1349,6 +1456,7 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
 
             conn.execute("DELETE FROM parking_lots WHERE id = ? AND owner_id = ?", (lot_id, user["id"]))
             conn.commit()
+            audit("listing_deleted", listingId=lot_id, ownerId=user["id"], ip=self._client_ip())
             return self._send_json(HTTPStatus.OK, {"ok": True})
         except Exception:
             conn.rollback()
@@ -1370,7 +1478,8 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
         except ValueError:
             return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid calendar date."})
 
-        today = date.today()
+        now_biz = business_now()
+        today = now_biz.date()
         if parsed_date < today or parsed_date > today + timedelta(days=180):
             return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Booking date must be from today up to 180 days ahead."})
 
@@ -1380,6 +1489,8 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
             return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Valid HH:MM start and end times are required."})
         if req_end - req_start < 30:
             return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Minimum booking duration is 30 minutes."})
+        if parsed_date == today and req_start <= (now_biz.hour * 60 + now_biz.minute):
+            return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Booking start time today has already passed."})
 
         payment_method = str(body.get("paymentMethod") or ALLOWED_PAYMENT_METHODS[0])
         if payment_method not in ALLOWED_PAYMENT_METHODS:
@@ -1421,6 +1532,31 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
                         HTTPStatus.BAD_REQUEST,
                         {"ok": False, "error": f"Requested time is outside available hours ({lot['available_from']} – {lot['available_to']})."},
                     )
+
+            pending_count = conn.execute(
+                "SELECT COUNT(*) FROM bookings WHERE driver_id = ? AND status = 'pending'",
+                (driver["id"],),
+            ).fetchone()[0]
+            if pending_count >= MAX_PENDING_PER_DRIVER:
+                conn.rollback()
+                return self._send_json(
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                    {"ok": False, "error": f"You can have at most {MAX_PENDING_PER_DRIVER} pending booking requests at a time."},
+                )
+
+            active_count = conn.execute(
+                """
+                SELECT COUNT(*) FROM bookings
+                WHERE driver_id = ? AND status IN ('pending', 'approved') AND booking_date >= ?
+                """,
+                (driver["id"], today.isoformat()),
+            ).fetchone()[0]
+            if active_count >= MAX_ACTIVE_PER_DRIVER:
+                conn.rollback()
+                return self._send_json(
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                    {"ok": False, "error": f"You can have at most {MAX_ACTIVE_PER_DRIVER} active bookings (today or later) at a time."},
+                )
 
             existing_rows = conn.execute(
                 """
@@ -1489,6 +1625,7 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
                 return self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Could not allocate booking code."})
 
             conn.commit()
+            audit("booking_created", bookingId=booking_id, lotId=lot_id, driverId=driver["id"], date=booking_date, ip=self._client_ip())
             return self._send_json(HTTPStatus.CREATED, {"ok": True, "booking": row_to_booking(created_row)})
         except Exception:
             conn.rollback()
@@ -1557,9 +1694,21 @@ class ParkShareHandler(SimpleHTTPRequestHandler):
                         {"ok": False, "error": "Cannot approve: peak capacity is full for this date and time."},
                     )
 
+            if next_status == "completed":
+                end_mins = time_to_minutes(booking["end_time"])
+                bdate = date.fromisoformat(booking["booking_date"])
+                end_dt = datetime(bdate.year, bdate.month, bdate.day, end_mins // 60, end_mins % 60, tzinfo=BUSINESS_TZ)
+                if business_now() < end_dt:
+                    conn.rollback()
+                    return self._send_json(
+                        HTTPStatus.CONFLICT,
+                        {"ok": False, "error": "Bookings can only be marked completed after their end time."},
+                    )
+
             conn.execute("UPDATE bookings SET status = ? WHERE id = ?", (next_status, booking_id))
             conn.commit()
             updated = conn.execute("SELECT * FROM bookings WHERE id = ?", (booking_id,)).fetchone()
+            audit("booking_status", bookingId=booking_id, actorId=user["id"], fromStatus=curr, toStatus=next_status, ip=self._client_ip())
             return self._send_json(HTTPStatus.OK, {"ok": True, "booking": row_to_booking(updated)})
         except Exception:
             conn.rollback()

@@ -1320,6 +1320,10 @@
                     <label class="field-label" for="signup-extra">Neighborhood or Vehicle (Optional)</label>
                     <input class="input" id="signup-extra" name="extra" type="text" placeholder="e.g., Indiranagar or Hyundai i20" />
                   </div>
+                  <label class="checkbox-label" for="signup-accept-terms" style="display:flex; gap:8px; align-items:flex-start; font-size:0.9rem; cursor:pointer;">
+                    <input id="signup-accept-terms" name="acceptTerms" type="checkbox" required style="margin-top:3px;" />
+                    <span>I am 18+ and agree to the <a href="/terms" target="_blank" rel="noopener noreferrer">Terms</a>.</span>
+                  </label>
                   <div id="signup-error" class="text-error hidden"></div>
                   <button type="submit" class="btn btn-primary btn-block" id="signup-submit-btn">Create Account</button>
                 </div>
@@ -1552,7 +1556,8 @@
           password: fd.get("password"),
           role,
           neighborhood: role === "owner" ? extra : "",
-          vehicle: role === "driver" ? extra : ""
+          vehicle: role === "driver" ? extra : "",
+          acceptTerms: Boolean(form.elements.acceptTerms && form.elements.acceptTerms.checked)
         });
 
         if (!res.ok) {

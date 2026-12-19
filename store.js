@@ -290,6 +290,9 @@
       if (pwError) {
         return { ok: false, error: pwError };
       }
+      if (payload.acceptTerms !== true) {
+        return { ok: false, error: "Please confirm you are 18+ and agree to the Terms to create an account." };
+      }
 
       if (this.dbMode === "sqlite") {
         const { data } = await this.apiRequest("/api/signup", {
@@ -300,7 +303,8 @@
             password,
             role,
             neighborhood: (payload.neighborhood || "").trim(),
-            vehicle: (payload.vehicle || "").trim()
+            vehicle: (payload.vehicle || "").trim(),
+            acceptTerms: true
           })
         });
         if (!data || !data.ok) return data || { ok: false, error: "Sign up failed." };
