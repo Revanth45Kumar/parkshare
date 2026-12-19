@@ -1366,3 +1366,63 @@ img {
   color: var(--text-muted);
   font-size: 0.85rem;
 }
+
+/* Password Show / Hide Toggle */
+.pw-wrap {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+
+.pw-wrap input {
+  width: 100%;
+  padding-right: 44px;
+}
+
+.pw-wrap input::-ms-reveal,
+.pw-wrap input::-ms-clear {
+  display: none;
+}
+
+.pw-wrap .pw-toggle {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+
+.pw-wrap .pw-toggle:hover,
+.pw-wrap .pw-toggle:focus-visible {
+  opacity: 1;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+.pw-wrap .pw-toggle:focus {
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  border: 0;
+}
+
+.pw-wrap .pw-toggle svg {
+  display: block;
+}
